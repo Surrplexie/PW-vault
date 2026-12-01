@@ -10,7 +10,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from vault_settings import VaultSettings, app_dir, load_settings, save_settings
+from vault_settings import (
+    VaultSettings,
+    app_dir,
+    load_settings,
+    resolve_startup_vault,
+    save_settings,
+)
 import vault_settings
 
 
@@ -73,6 +79,104 @@ class VaultSettingsTests(unittest.TestCase):
             loaded = load_settings(path)
             self.assertEqual(loaded.clip_clear_secs, 20)
             self.assertFalse(hasattr(loaded, "secret"))
+
+    def test_local_vault_beats_a_remembered_path_on_another_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            other = Path(tmp) / "other"
+            home.mkdir()
+            other.mkdir()
+            local = home / "!vault.vpm"
+            external = other / "!vault.vpm"
+            local.write_bytes(b"VAULT1-local")
+            external.write_bytes(b"VAULT1-newer")
+            os.utime(local, (1_000, 1_000))
+            os.utime(external, (5_000, 5_000))
+
+            path, retarget = resolve_startup_vault(str(external), home)
+
+            self.assertEqual(path, local)
+            self.assertTrue(retarget)
+            self.assertEqual(local.read_bytes(), b"VAULT1-newer")
+            self.assertEqual((home / "!vault.vpm.bak").read_bytes(), b"VAULT1-local")
+
+    def test_older_external_vault_is_not_copied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            other = Path(tmp) / "other"
+            home.mkdir()
+            other.mkdir()
+            local = home / "!vault.vpm"
+            external = other / "!vault.vpm"
+            local.write_bytes(b"VAULT1-local")
+            external.write_bytes(b"VAULT1-older")
+            os.utime(local, (5_000, 5_000))
+            os.utime(external, (1_000, 1_000))
+
+            path, retarget = resolve_startup_vault(str(external), home)
+
+            self.assertEqual(path, local)
+            self.assertTrue(retarget)
+            self.assertEqual(local.read_bytes(), b"VAULT1-local")
+            self.assertFalse((home / "!vault.vpm.bak").exists())
+
+    def test_missing_local_vault_uses_remembered_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            other = Path(tmp) / "other"
+            home.mkdir()
+            other.mkdir()
+            external = other / "!vault.vpm"
+            external.write_bytes(b"VAULT1-only")
+
+            path, retarget = resolve_startup_vault(str(external), home)
+
+            self.assertEqual(path, external)
+            self.assertFalse(retarget)
+            self.assertFalse((home / "!vault.vpm").exists())
+
+    def test_same_path_does_not_retarget(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            local = home / "!vault.vpm"
+            local.write_bytes(b"VAULT1-local")
+
+            path, retarget = resolve_startup_vault(str(local), home)
+
+            self.assertEqual(path, local)
+            self.assertFalse(retarget)
+
+    def test_non_vault_external_is_not_copied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            other = Path(tmp) / "other"
+            home.mkdir()
+            other.mkdir()
+            local = home / "!vault.vpm"
+            external = other / "!vault.vpm"
+            local.write_bytes(b"VAULT1-local")
+            external.write_bytes(b"not-a-vault")
+            os.utime(local, (1_000, 1_000))
+            os.utime(external, (5_000, 5_000))
+
+            path, retarget = resolve_startup_vault(str(external), home)
+
+            self.assertEqual(path, local)
+            self.assertTrue(retarget)
+            self.assertEqual(local.read_bytes(), b"VAULT1-local")
+
+    def test_legacy_vault_name_when_new_name_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            legacy = home / "vault.vpm"
+            legacy.write_bytes(b"VAULT1-legacy")
+
+            path, retarget = resolve_startup_vault("", home)
+
+            self.assertEqual(path, legacy)
+            self.assertTrue(retarget)
 
     def test_app_dir_source_ignores_home_env(self) -> None:
         with patch.dict(os.environ, {"VAULTPASS_HOME": r"D:\elsewhere"}):

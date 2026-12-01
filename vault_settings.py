@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import Any
 
 SETTINGS_FILENAME = "vaultpass.settings.json"
+VAULT_FILENAME = "!vault.vpm"
+LEGACY_VAULT_FILENAME = "vault.vpm"
+_VAULT_MAGIC = b"VAULT1"
 
 CLIP_CLEAR_MIN, CLIP_CLEAR_MAX = 5, 300
 HUD_HIDE_MIN, HUD_HIDE_MAX = 5, 120
@@ -80,6 +83,113 @@ def app_dir() -> Path:
 
 def settings_path() -> Path:
     return app_dir() / SETTINGS_FILENAME
+
+
+def default_vault_path(folder: Path | None = None) -> Path:
+    """Vault file that lives beside this exe (or beside the source tree)."""
+    base = folder or app_dir()
+    old_path = base / LEGACY_VAULT_FILENAME
+    new_path = base / VAULT_FILENAME
+    # Migrate: keep the old name until the new one exists.
+    if old_path.exists() and not new_path.exists():
+        return old_path
+    return new_path
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return os.path.normcase(str(a)) == os.path.normcase(str(b))
+
+
+def _outside_folder(path: Path, folder: Path) -> bool:
+    try:
+        path.resolve().relative_to(folder.resolve())
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def _is_vault_blob(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            return handle.read(len(_VAULT_MAGIC)) == _VAULT_MAGIC
+    except OSError:
+        return False
+
+
+def pull_newer_vault(local: Path, source: Path) -> None:
+    """Copy ``source`` onto ``local``. The previous local bytes become ``.bak``."""
+    data = source.read_bytes()
+    if not data.startswith(_VAULT_MAGIC):
+        raise ValueError(f"Not a VaultPass file: {source}")
+    previous = local.read_bytes() if local.is_file() else b""
+    tmp = local.with_name(f"{local.name}.{os.getpid()}.adopt.tmp")
+    tmp.write_bytes(data)
+    try:
+        if previous:
+            bak = local.with_name(local.name + ".bak")
+            tmp_bak = bak.with_name(f"{bak.name}.{os.getpid()}.tmp")
+            tmp_bak.write_bytes(previous)
+            tmp_bak.replace(bak)
+        os.replace(tmp, local)
+    except Exception:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def resolve_startup_vault(
+    last_vault_path: str = "",
+    folder: Path | None = None,
+) -> tuple[Path, bool]:
+    """Choose the vault to open, and whether settings should store that path.
+
+    The file beside the exe wins when it already exists. A remembered path on
+    another drive is not opened instead of it. Settings always live beside the
+    exe, and the vault written on close has to as well.
+
+    If that other file is a newer vault blob, it is copied onto the local file
+    once (the previous local file is kept as ``.bak``). The returned flag is
+    True when ``last_vault_path`` should be rewritten to the local file. A
+    failed copy does not retarget, so the next launch tries again.
+    """
+    local = default_vault_path(folder)
+    remembered = Path(last_vault_path) if last_vault_path else None
+    if (
+        remembered is not None
+        and local.is_file()
+        and _same_file(remembered, local)
+    ):
+        return local, False
+
+    if local.is_file():
+        if (
+            remembered is not None
+            and remembered.is_file()
+            and not _same_file(remembered, local)
+            and _outside_folder(remembered, local.parent)
+            and _is_vault_blob(remembered)
+            and remembered.stat().st_mtime > local.stat().st_mtime + 1
+        ):
+            try:
+                pull_newer_vault(local, remembered)
+            except OSError:
+                return local, False
+        retarget = str(local) != (last_vault_path or "")
+        return local, retarget
+
+    if (
+        remembered is not None
+        and remembered.is_file()
+        and _is_vault_blob(remembered)
+    ):
+        return remembered, False
+    return local, False
 
 
 def load_settings(path: Path | None = None) -> VaultSettings:

@@ -31,7 +31,7 @@ from vault_items import (
 from vault_search import build_matcher, describe_query, score_entry
 from vault_settings import (
     IDLE_LOCK_CHOICES, IDLE_LOCK_LABELS, VaultSettings,
-    app_dir, load_settings, save_settings,
+    load_settings, resolve_startup_vault, save_settings,
 )
 
 # ── palette ───────────────────────────────────────────────────────────────────
@@ -85,16 +85,6 @@ MAX_IMAGE_KB = 1024   # warn above this
 def _is_sensitive(key: str) -> bool:
     k = key.lower()
     return any(s in k for s in _SENSITIVE)
-
-
-def default_vault_path() -> Path:
-    base = app_dir()
-    old_path = base / "vault.vpm"
-    new_path = base / "!vault.vpm"
-    # Migrate: keep old file if it exists and the new name hasn't been created yet
-    if old_path.exists() and not new_path.exists():
-        return old_path
-    return new_path
 
 
 def _safe_attr(key: str) -> str:
@@ -1018,10 +1008,13 @@ class VaultApp(tk.Tk):
         self.minsize(800, 540)
 
         self._settings = load_settings()
-        self._vault_path = default_vault_path()
-        last = Path(self._settings.last_vault_path) if self._settings.last_vault_path else None
-        if last is not None and last.is_file():
-            self._vault_path = last
+        self._vault_path, retarget = resolve_startup_vault(self._settings.last_vault_path)
+        if retarget:
+            self._settings.last_vault_path = str(self._vault_path)
+            try:
+                save_settings(self._settings)
+            except OSError:
+                pass
         self._vault_path_var = tk.StringVar(value=str(self._vault_path))
         self._master_pw: str | None = None
         self._preamble    = ""
