@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from vault_settings import VaultSettings, load_settings, save_settings
+from vault_settings import VaultSettings, app_dir, load_settings, save_settings
+import vault_settings
 
 
 class VaultSettingsTests(unittest.TestCase):
@@ -69,6 +73,26 @@ class VaultSettingsTests(unittest.TestCase):
             loaded = load_settings(path)
             self.assertEqual(loaded.clip_clear_secs, 20)
             self.assertFalse(hasattr(loaded, "secret"))
+
+    def test_app_dir_source_ignores_home_env(self) -> None:
+        with patch.dict(os.environ, {"VAULTPASS_HOME": r"D:\elsewhere"}):
+            self.assertEqual(app_dir(), Path(vault_settings.__file__).resolve().parent)
+
+    def test_frozen_app_dir_uses_home(self) -> None:
+        with patch.object(sys, "frozen", True, create=True), patch.dict(
+            os.environ, {"VAULTPASS_HOME": r"D:\apps"}
+        ):
+            self.assertEqual(app_dir(), Path(r"D:\apps"))
+
+    def test_frozen_app_dir_falls_back_to_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "VaultPass.exe"
+            exe.write_bytes(b"")
+            with patch.object(sys, "frozen", True, create=True), patch.object(
+                sys, "executable", str(exe)
+            ), patch.dict(os.environ, {"VAULTPASS_HOME": ""}, clear=False):
+                os.environ.pop("VAULTPASS_HOME", None)
+                self.assertEqual(app_dir(), Path(tmp))
 
 
 if __name__ == "__main__":

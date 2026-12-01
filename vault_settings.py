@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -62,13 +63,23 @@ class VaultSettings:
         return self
 
 
+def app_dir() -> Path:
+    """Folder that holds the vault file and settings.
+
+    The single-file exe unpacks its runtime into a cache and runs from there.
+    The launcher sets ``VAULTPASS_HOME`` to the folder of the exe you opened,
+    so the vault stays beside that exe.
+    """
+    if getattr(sys, "frozen", False):
+        home = os.environ.get("VAULTPASS_HOME", "").strip().strip('"')
+        if home:
+            return Path(home)
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
 def settings_path() -> Path:
-    base = (
-        Path(sys.executable).resolve().parent
-        if getattr(sys, "frozen", False)
-        else Path(__file__).resolve().parent
-    )
-    return base / SETTINGS_FILENAME
+    return app_dir() / SETTINGS_FILENAME
 
 
 def load_settings(path: Path | None = None) -> VaultSettings:

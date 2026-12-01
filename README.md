@@ -159,18 +159,9 @@ Pillow>=10.0.0
 
 ### Windows
 
-A convenience script is included to build a single-file Windows executable using PyInstaller.
+`build_exe.bat` builds a single `dist\VaultPass.exe`.
 
-```bat
-build_exe.bat
-```
-
-This installs dependencies and runs:
-```bat
-python -m PyInstaller --onefile --windowed --name VaultPass --clean main.py
-```
-
-Output: `dist\VaultPass.exe`
+The first time you open a new build, it unpacks its runtime once (a short "Preparing VaultPass" window) into your local app data. Opening that same exe after that skips the unpack. The vault file (`!vault.vpm`) and settings stay in the folder where `VaultPass.exe` lives.
 
 ### Linux
 

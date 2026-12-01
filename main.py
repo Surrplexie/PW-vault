@@ -4,23 +4,26 @@ from __future__ import annotations
 
 import base64
 import io
-import sys
 import tkinter as tk
 from dataclasses import replace as dc_replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
-try:
-    from PIL import Image, ImageTk
-    PIL_OK = True
-except ImportError:
-    PIL_OK = False
+# Pillow, cryptography, and the autofill modules load after the unlock
+# window is on screen. See _load_runtime().
+PIL_OK = False
+Image = None
+ImageTk = None
+decrypt_vault = None
+encrypt_vault = None
+restore_vault_from_backup = None
+save_vault_blob = None
+vault_backup_path = None
+BrowserWatcher = None
+AutofillHUD = None
+hud_find_matches = None
 
-from vault_crypto import (
-    decrypt_vault, encrypt_vault, restore_vault_from_backup,
-    save_vault_blob, vault_backup_path,
-)
 from vault_format import SiteEntry, parse_vault_text, serialize_vault_text
 from vault_items import (
     AddressEntry, CardEntry, ImageEntry, LoginGroup, parse_preamble,
@@ -28,10 +31,8 @@ from vault_items import (
 from vault_search import build_matcher, describe_query, score_entry
 from vault_settings import (
     IDLE_LOCK_CHOICES, IDLE_LOCK_LABELS, VaultSettings,
-    load_settings, save_settings,
+    app_dir, load_settings, save_settings,
 )
-from browser_watch import BrowserWatcher
-from autofill_hud import AutofillHUD, find_matches as hud_find_matches
 
 # ── palette ───────────────────────────────────────────────────────────────────
 BG      = "#1e1e2e"
@@ -87,11 +88,7 @@ def _is_sensitive(key: str) -> bool:
 
 
 def default_vault_path() -> Path:
-    base = (
-        Path(sys.executable).resolve().parent
-        if getattr(sys, "frozen", False)
-        else Path(__file__).resolve().parent
-    )
+    base = app_dir()
     old_path = base / "vault.vpm"
     new_path = base / "!vault.vpm"
     # Migrate: keep old file if it exists and the new name hasn't been created yet
@@ -1056,9 +1053,9 @@ class VaultApp(tk.Tk):
         self._hud:     AutofillHUD    | None = None
         self._autofill_enabled = self._settings.autofill_enabled
 
+        self._main_frame = None
         self._build_menu()
         self._unlock_frame = self._build_unlock_screen()
-        self._main_frame   = self._build_main_screen()
         self._show_unlock()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind_all("<KeyPress>",    self._on_activity, add="+")
@@ -1364,7 +1361,8 @@ class VaultApp(tk.Tk):
     # ── visibility ────────────────────────────────────────────────────────
 
     def _show_unlock(self, hint: str = "") -> None:
-        self._main_frame.pack_forget()
+        if self._main_frame is not None:
+            self._main_frame.pack_forget()
         self._unlock_frame.pack(fill="both", expand=True)
         self._pw_var.set("")
         self._unlock_show = False
@@ -1440,9 +1438,11 @@ class VaultApp(tk.Tk):
         self._sel_idx = -1
         self._shows.clear()
         self._photo_ref = None
+        if self._main_frame is None:
+            return
         try:
             self._search_var.set("")
-        except tk.TclError:
+        except (tk.TclError, AttributeError):
             pass
         for lb in self._listboxes.values():
             lb.delete(0, tk.END)
@@ -2430,8 +2430,54 @@ def _item_haystack(item: Any) -> str:
     return ""
 
 
+def _load_runtime() -> None:
+    """Import crypto, images, and autofill after the window is visible."""
+    global PIL_OK, Image, ImageTk
+    global decrypt_vault, encrypt_vault, restore_vault_from_backup
+    global save_vault_blob, vault_backup_path
+    global BrowserWatcher, AutofillHUD, hud_find_matches
+
+    import vault_crypto as _vc
+    from autofill_hud import AutofillHUD as _AutofillHUD
+    from autofill_hud import find_matches as _hud_find_matches
+    from browser_watch import BrowserWatcher as _BrowserWatcher
+
+    decrypt_vault = _vc.decrypt_vault
+    encrypt_vault = _vc.encrypt_vault
+    restore_vault_from_backup = _vc.restore_vault_from_backup
+    save_vault_blob = _vc.save_vault_blob
+    vault_backup_path = _vc.vault_backup_path
+    BrowserWatcher = _BrowserWatcher
+    AutofillHUD = _AutofillHUD
+    hud_find_matches = _hud_find_matches
+    try:
+        from PIL import Image as _Image
+        from PIL import ImageTk as _ImageTk
+    except ImportError:
+        PIL_OK = False
+    else:
+        Image = _Image
+        ImageTk = _ImageTk
+        PIL_OK = True
+
+
 def main() -> None:
     app = VaultApp()
+    app.lift()
+    app.update_idletasks()
+    app.update()
+    if not app.winfo_exists():
+        return
+    try:
+        _load_runtime()
+    except Exception as exc:
+        messagebox.showerror(
+            "VaultPass",
+            f"Could not load vault components.\n\n{exc}",
+        )
+        app.destroy()
+        return
+    app._main_frame = app._build_main_screen()
     app.mainloop()
 
 
