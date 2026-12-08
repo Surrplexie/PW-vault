@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 from typing import List, Tuple
 
 SECTION_HEADER_RE = re.compile(r"^===\s*(.+?)\s*===$")
+_CONT_RE = re.compile(r"^│ (.*)$")
+_UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
 
 
 @dataclass
@@ -17,6 +22,28 @@ class SiteEntry:
 
     def as_dict(self) -> dict[str, str]:
         return dict(self.lines)
+
+
+def normalize_code_lines(text: str) -> str:
+    """Keep pasted recovery codes and 2FA keys one per line.
+
+    Newlines in the paste are preserved. A line made only of UUIDs
+    (concatenated, or split by spaces, commas, or similar) is expanded
+    to one UUID per line. Any other text is kept, with each line trimmed.
+    """
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    out: List[str] = []
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        found = _UUID_RE.findall(line)
+        rest = _UUID_RE.sub("", line)
+        if found and re.fullmatch(r"[\s,;|]*", rest):
+            out.extend(found)
+        else:
+            out.append(line)
+    return "\n".join(out)
 
 
 def _parse_tree_line(line: str) -> Tuple[str, str] | None:
@@ -79,8 +106,17 @@ def parse_vault_text(text: str) -> Tuple[str, List[SiteEntry]]:
             key, val = parsed
             if section_label:
                 key = f"{section_label} — {key}"
-            current.lines.append((key, val))
             i += 1
+            extra: List[str] = []
+            while i < len(lines):
+                cont = _CONT_RE.match(lines[i])
+                if not cont:
+                    break
+                extra.append(cont.group(1))
+                i += 1
+            if extra:
+                val = "\n".join([val, *extra]).strip("\n")
+            current.lines.append((key, val))
             continue
 
         # Subsection title (e.g. "Acc Sec.", "Add. Data.") or blank
@@ -134,16 +170,24 @@ def serialize_vault_text(preamble: str, entries: List[SiteEntry]) -> str:
                 for j, (k, v) in enumerate(rows):
                     is_last = j == len(rows) - 1
                     branch = "└─ " if is_last and not has_subsections else "├─ "
-                    parts.append(f"{branch}{k}: {v}\n")
+                    _append_field(parts, branch, k, v)
                 first_block = False
                 continue
             parts.append(f"{sec}\n")
             first_block = False
             for j, (k, v) in enumerate(rows):
                 branch = "└─ " if j == len(rows) - 1 else "├─ "
-                parts.append(f"{branch}{k}: {v}\n")
+                _append_field(parts, branch, k, v)
 
         if idx < len(entries) - 1:
             parts.append("\n")
 
     return "".join(parts)
+
+
+def _append_field(parts: List[str], branch: str, key: str, val: str) -> None:
+    """Write one field. Extra lines use a │ continuation so the file stays line-oriented."""
+    chunks = val.split("\n")
+    parts.append(f"{branch}{key}: {chunks[0]}\n")
+    for extra in chunks[1:]:
+        parts.append(f"│ {extra}\n")

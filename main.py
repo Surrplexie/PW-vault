@@ -24,7 +24,9 @@ BrowserWatcher = None
 AutofillHUD = None
 hud_find_matches = None
 
-from vault_format import SiteEntry, parse_vault_text, serialize_vault_text
+from vault_format import (
+    SiteEntry, normalize_code_lines, parse_vault_text, serialize_vault_text,
+)
 from vault_items import (
     AddressEntry, CardEntry, ImageEntry, LoginGroup, parse_preamble,
 )
@@ -78,6 +80,16 @@ TEMPLATE_FIELDS: list[tuple[str, bool]] = [
 _SENSITIVE = ("password", "phrase", "seed", "recovery", "secret", "token", "key",
               "cvv", "pin", "number")
 _NULL_VALS = frozenset({"NULL", "NULLAAA", "NULLBBB", "NULLCCC", "NULLDDD", ""})
+# Fields that hold pasted codes, seeds, or notes. A single-line entry
+# strips newlines, so these use a text box that keeps one item per line.
+_MULTILINE_FIELDS = frozenset({
+    "Acc Sec. — 2FA (Two-Factor)",
+    "Acc Sec. — Phrase/Seed",
+    "Acc Sec. — Extended Recovery",
+    "Add. Data. — Slot A",
+    "Add. Data. — Slot B",
+    "Add. Data. — Slot C",
+})
 
 MAX_IMAGE_KB = 1024   # warn above this
 
@@ -85,6 +97,12 @@ MAX_IMAGE_KB = 1024   # warn above this
 def _is_sensitive(key: str) -> bool:
     k = key.lower()
     return any(s in k for s in _SENSITIVE)
+
+
+def _is_multiline(key: str) -> bool:
+    if key in _MULTILINE_FIELDS:
+        return True
+    return key not in {k for k, _ in TEMPLATE_FIELDS}
 
 
 def _safe_attr(key: str) -> str:
@@ -167,22 +185,30 @@ def _field_row(parent: tk.Widget, key: str, val: str, copy_fn,
     row.pack(fill="x", pady=3)
     tk.Label(row, text=key + ":", bg=PANEL, fg=MUTED,
              font=("Segoe UI", 9), width=24, anchor="w").pack(side="left")
-    disp = ("••••••••" if secret else val)
+    nlines = val.count("\n") + 1 if val else 1
+    if secret:
+        disp = "\n".join("••••••••" for _ in range(nlines)) if nlines > 1 else "••••••••"
+    else:
+        disp = val
     lbl = tk.Label(row, text=disp, bg=PANEL, fg=FG,
-                   font=("Consolas" if secret else "Segoe UI", 10), anchor="w",
-                   wraplength=380)
-    lbl.pack(side="left", fill="x", expand=True)
+                   font=("Consolas" if secret or "\n" in val else "Segoe UI", 10),
+                   anchor="nw", justify="left", wraplength=380)
+    lbl.pack(side="left", fill="x", expand=True, anchor="n")
     if secret and shows_dict is not None:
-        def _toggle(k=key, lb=lbl, v=val) -> None:
+        def _toggle(k=key, lb=lbl, v=val, n=nlines) -> None:
             shows_dict[k] = not shows_dict.get(k, False)
-            lb.config(text=v if shows_dict[k] else "••••••••")
+            if shows_dict[k]:
+                lb.config(text=v, justify="left")
+            else:
+                hidden = "\n".join("••••••••" for _ in range(n)) if n > 1 else "••••••••"
+                lb.config(text=hidden)
         tk.Button(row, text="👁", bg=PANEL, fg=MUTED,
                   relief="flat", font=("Segoe UI", 9),
                   activebackground=BORDER, activeforeground=FG,
                   cursor="hand2", bd=0, padx=4,
-                  command=_toggle).pack(side="right", padx=(0, 2))
+                  command=_toggle).pack(side="right", padx=(0, 2), anchor="n")
     if show_copy and val not in _NULL_VALS:
-        _copy_btn(row, val, copy_fn).pack(side="right")
+        _copy_btn(row, val, copy_fn).pack(side="right", anchor="n")
 
 
 # ── dialogs ───────────────────────────────────────────────────────────────────
@@ -249,7 +275,10 @@ class EntryDialog(_ScrollDialog):
         super().__init__(parent, "Edit entry" if existing else "New entry", 520, 620)
         self._shows: dict[str, bool] = {}
         self._sec_entries: dict[str, ttk.Entry] = {}
-        self._field_vars: list[tuple[str, tk.StringVar]] = []
+        self._line_widgets: dict[str, tk.Text] = {}
+        self._line_values: dict[str, str] = {}
+        self._line_secret: dict[str, bool] = {}
+        self._readers: list[tuple[str, Any]] = []
         self._build(existing)
         self.protocol("WM_DELETE_WINDOW", self.destroy)
 
@@ -275,40 +304,159 @@ class EntryDialog(_ScrollDialog):
                          font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(3, 0))
                 last_section = section
 
-            tk.Label(self.inner, text=display, bg=PANEL, fg=MUTED,
-                     font=("Segoe UI", 9)).pack(anchor="w", pady=(5, 1))
-            er = tk.Frame(self.inner, bg=PANEL)
-            er.pack(fill="x")
-            var = tk.StringVar(value=existing_dict.get(key, "NULL"))
-            ent = ttk.Entry(er, textvariable=var,
-                            show="•" if is_secret else "")
-            ent.pack(side="left", fill="x", expand=True, padx=2)
-            if is_secret:
-                self._shows[key] = False
-                self._sec_entries[key] = ent
-                ttk.Button(er, text="👁", style="Small.TButton", width=3,
-                           command=lambda k=key: self._toggle(k)).pack(
-                    side="left", padx=(4, 0))
-                # 🎲 generate button — fills this field with a fresh password
-                ttk.Button(er, text="🎲", style="Small.TButton", width=3,
-                           command=lambda v=var: self._open_gen(v)).pack(
-                    side="left", padx=(2, 0))
-            self._field_vars.append((key, var))
+            self._add_field(key, display, existing_dict.get(key, "NULL"), is_secret)
 
         if existing:
             template_keys = {k for k, _ in TEMPLATE_FIELDS}
             for key, val in existing.lines:
                 if key not in template_keys:
-                    tk.Label(self.inner, text=f"[custom] {key}",
-                             bg=PANEL, fg=MUTED,
-                             font=("Segoe UI", 9)).pack(anchor="w", pady=(5, 1))
-                    var = tk.StringVar(value=val)
-                    ttk.Entry(self.inner, textvariable=var).pack(fill="x", padx=2)
-                    self._field_vars.append((key, var))
+                    self._add_field(key, f"[custom] {key}", val, _is_sensitive(key))
 
         self._add_save_cancel(self._save)
 
+    def _add_field(self, key: str, display: str, value: str, is_secret: bool) -> None:
+        tk.Label(self.inner, text=display, bg=PANEL, fg=MUTED,
+                 font=("Segoe UI", 9)).pack(anchor="w", pady=(5, 1))
+        er = tk.Frame(self.inner, bg=PANEL)
+        er.pack(fill="x")
+        if _is_multiline(key):
+            self._add_linebox(er, key, value, is_secret)
+            return
+        var = tk.StringVar(value=value)
+        ent = ttk.Entry(er, textvariable=var, show="•" if is_secret else "")
+        ent.pack(side="left", fill="x", expand=True, padx=2)
+        if is_secret:
+            self._shows[key] = False
+            self._sec_entries[key] = ent
+            ttk.Button(er, text="👁", style="Small.TButton", width=3,
+                       command=lambda k=key: self._toggle(k)).pack(
+                side="left", padx=(4, 0))
+            ttk.Button(er, text="🎲", style="Small.TButton", width=3,
+                       command=lambda v=var: self._open_gen(v)).pack(
+                side="left", padx=(2, 0))
+        self._readers.append((key, var.get))
+
+    def _add_linebox(self, parent: tk.Frame, key: str, value: str, is_secret: bool) -> None:
+        cleaned = normalize_code_lines(value) or value or "NULL"
+        self._line_values[key] = cleaned
+        self._line_secret[key] = is_secret
+        if is_secret:
+            self._shows[key] = False
+        box = tk.Text(
+            parent, bg=INPUT, fg=FG, insertbackground=FG,
+            relief="flat", font=("Consolas", 10),
+            height=self._line_height(cleaned), wrap="word", undo=True,
+            highlightthickness=1, highlightbackground=BORDER,
+            highlightcolor=ACCENT, padx=6, pady=4, width=36,
+        )
+        box.pack(side="left", fill="x", expand=True, padx=2, anchor="n")
+        self._line_widgets[key] = box
+        box.bind("<<Paste>>", lambda e, k=key: self._paste_codes(e, k))
+        box.bind("<KeyRelease>", lambda e, k=key: self._on_line_key(e, k))
+        box.bind("<Key>", lambda e, k=key: self._block_masked_type(e, k))
+        box.bind("<MouseWheel>", lambda e, k=key: self._line_wheel(e, k))
+        self._render_linebox(key)
+        if is_secret:
+            ttk.Button(parent, text="👁", style="Small.TButton", width=3,
+                       command=lambda k=key: self._toggle(k)).pack(
+                side="left", padx=(4, 0), anchor="n")
+            ttk.Button(parent, text="🎲", style="Small.TButton", width=3,
+                       command=lambda k=key: self._open_gen_line(k)).pack(
+                side="left", padx=(2, 0), anchor="n")
+        self._readers.append((key, lambda k=key: self._read_linebox(k)))
+
+    @staticmethod
+    def _line_height(value: str) -> int:
+        return max(1, min(8, value.count("\n") + 1))
+
+    @staticmethod
+    def _mask_lines(value: str) -> str:
+        lines = value.split("\n") if value else [""]
+        return "\n".join("•" * 8 for _ in lines)
+
+    def _render_linebox(self, key: str) -> None:
+        box = self._line_widgets[key]
+        value = self._line_values[key]
+        shown = (not self._line_secret[key]) or self._shows.get(key, False)
+        text = value if shown else self._mask_lines(value)
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        box.insert("1.0", text)
+        box.configure(height=self._line_height(text))
+
+    def _read_linebox(self, key: str) -> str:
+        if self._line_secret[key] and not self._shows.get(key, False):
+            return self._line_values[key]
+        return normalize_code_lines(self._line_widgets[key].get("1.0", "end-1c"))
+
+    def _masked(self, key: str) -> bool:
+        return self._line_secret.get(key, False) and not self._shows.get(key, False)
+
+    def _block_masked_type(self, event: tk.Event, key: str) -> str | None:
+        """Keep the dot mask intact. Ctrl+V still reaches the paste handler."""
+        if not self._masked(key):
+            return None
+        keysym = event.keysym.lower()
+        if keysym == "insert" or ((event.state & 0x4) and keysym in {"v", "c", "a"}):
+            return None
+        return "break"
+
+    def _line_wheel(self, event: tk.Event, key: str) -> str | None:
+        """Scroll the dialog when the box is already showing every line."""
+        box = self._line_widgets[key]
+        content = box.get("1.0", "end-1c").count("\n") + 1
+        visible = int(box.cget("height"))
+        if content > visible:
+            return None
+        canvas = self.inner.master
+        canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        return "break"
+
+    def _on_line_key(self, event: tk.Event, key: str) -> None:
+        if self._masked(key):
+            return
+        box: tk.Text = event.widget
+        box.configure(height=self._line_height(box.get("1.0", "end-1c")))
+
+    def _paste_codes(self, event: tk.Event, key: str) -> str:
+        box = self._line_widgets[key]
+        try:
+            clip = box.clipboard_get()
+        except tk.TclError:
+            return "break"
+        pasted = normalize_code_lines(clip)
+        if not pasted:
+            return "break"
+        if self._masked(key):
+            current = self._line_values.get(key, "")
+            if current.strip() in _NULL_VALS:
+                merged = pasted
+            else:
+                merged = normalize_code_lines(current + "\n" + pasted)
+            self._line_values[key] = merged
+            self._shows[key] = True
+            self._render_linebox(key)
+            box.focus_set()
+            box.mark_set("insert", "end-1c")
+            return "break"
+        if box.tag_ranges("sel"):
+            box.delete("sel.first", "sel.last")
+        elif box.get("1.0", "end-1c").strip() in _NULL_VALS:
+            box.delete("1.0", "end")
+        box.insert("insert", pasted)
+        box.configure(height=self._line_height(box.get("1.0", "end-1c")))
+        return "break"
+
     def _toggle(self, key: str) -> None:
+        if key in self._line_widgets:
+            if self._shows.get(key, False):
+                self._line_values[key] = normalize_code_lines(
+                    self._line_widgets[key].get("1.0", "end-1c"))
+                self._shows[key] = False
+            else:
+                self._shows[key] = True
+            self._render_linebox(key)
+            return
         self._shows[key] = not self._shows.get(key, False)
         self._sec_entries[key].configure(show="" if self._shows[key] else "•")
 
@@ -317,12 +465,22 @@ class EntryDialog(_ScrollDialog):
             var.set(pw)
         PasswordGenDialog(self, on_use=_use)
 
+    def _open_gen_line(self, key: str) -> None:
+        def _use(pw: str) -> None:
+            self._line_values[key] = pw
+            self._shows[key] = True
+            self._render_linebox(key)
+        PasswordGenDialog(self, on_use=_use)
+
     def _save(self) -> None:
         domain = self.domain_var.get().strip()
         if not domain:
             messagebox.showwarning("VaultPass", "Domain is required.", parent=self)
             return
-        lines = [(k, v.get().strip() or "NULL") for k, v in self._field_vars]
+        lines = []
+        for key, read in self._readers:
+            raw = (read() or "").strip()
+            lines.append((key, raw or "NULL"))
         self.result = SiteEntry(domain=domain, lines=lines)
         self.destroy()
 
@@ -1685,6 +1843,8 @@ class VaultApp(tk.Tk):
                 tk.Frame(sf, bg=BORDER, height=1).pack(
                     side="left", fill="x", expand=True, padx=(8, 0), pady=4)
                 last_section = sec
+            if _is_multiline(key):
+                val = normalize_code_lines(val) or val
             _field_row(pad, disp, val, self._copy,
                        show_copy=val not in _NULL_VALS,
                        secret=_is_sensitive(key),
@@ -2095,6 +2255,7 @@ class VaultApp(tk.Tk):
         try:
             text = Path(p).read_text(encoding="utf-8")
             preamble, pw_entries = parse_vault_text(text)
+            pw_entries = [_normalize_site(e) for e in pw_entries]
             cards, addrs, logins, remaining = parse_preamble(preamble)
 
             replace = messagebox.askyesno(
@@ -2349,8 +2510,18 @@ def _pw_to(e: SiteEntry) -> dict[str, Any]:
     return {"domain": e.domain, "lines": [[a, b] for a, b in e.lines]}
 
 
+def _normalize_site(ent: SiteEntry) -> SiteEntry:
+    lines: list[tuple[str, str]] = []
+    for key, val in ent.lines:
+        if _is_multiline(key) and val not in _NULL_VALS:
+            val = normalize_code_lines(val) or val
+        lines.append((key, val))
+    return SiteEntry(domain=ent.domain, lines=lines)
+
+
 def _pw_from(d: dict[str, Any]) -> SiteEntry:
-    return SiteEntry(domain=d["domain"], lines=[tuple(x) for x in d.get("lines", [])])
+    ent = SiteEntry(domain=d["domain"], lines=[tuple(x) for x in d.get("lines", [])])
+    return _normalize_site(ent)
 
 
 def _copy_name(name: str) -> str:
