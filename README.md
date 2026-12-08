@@ -1,6 +1,6 @@
 # VaultPass
 
-**VaultPass** is a fully offline, single-file password manager for **Windows and Linux**. It stores passwords, payment cards, addresses, login groups, and images — all encrypted locally on your machine. No cloud. No accounts. No telemetry.
+**VaultPass** is a fully offline, single-file password manager for **Windows and Linux**. It stores passwords, 2FA codes, payment cards, addresses, login groups, and images — all encrypted locally on your machine. No cloud. No accounts. No telemetry.
 
 > **Personal-use software.** VaultPass is built and maintained for personal use. It is shared as-is, with no guarantees of fitness for any particular purpose. See the [Legal Disclaimer](#legal-disclaimer) and [License](#license) sections before use.
 
@@ -16,6 +16,7 @@
 - [Usage Guide](#usage-guide)
   - [Creating / Opening a Vault](#creating--opening-a-vault)
   - [Passwords Tab](#passwords-tab)
+  - [2FA Tab](#2fa-tab)
   - [Cards Tab](#cards-tab)
   - [Addresses Tab](#addresses-tab)
   - [Login Via Tab](#login-via-tab)
@@ -35,11 +36,15 @@
 |---|---|
 | **Encryption** | PBKDF2-HMAC-SHA256 (480,000 iterations) + Fernet symmetric encryption |
 | **Vault format** | Single `.vpm` binary file — fully portable |
-| **Tabs** | Passwords, Cards, Addresses, Login Via, Images |
+| **Tabs** | Passwords, 2FA, Cards, Addresses, Login Via, Images |
+| **2FA** | TOTP codes in the same vault. Import a custom2fa file once from the File menu |
+| **Forms** | Common fields first. Phone, recovery, CVV, and notes sit behind More fields |
+| **Lists** | Each row is a name plus a second line: email, card last four, 2FA issuer, or city |
+| **Copy** | Click a shown value. One Copy button stays on the password, the 2FA code, the card number, and the full address |
 | **Autofill** | Browser-aware overlay HUD — pastes directly into the focused field without stealing focus |
 | **Browser detection** | Chrome, Edge, Brave, Opera GX, Firefox, Waterfox, Librewolf (Win32 on Windows; xdotool on Linux) |
 | **Search** | Advanced query syntax with field filters, AND/OR/NOT, wildcards |
-| **Clipboard safety** | Clipboard auto-clears 30 seconds after copying a sensitive value |
+| **Clipboard safety** | Status says Copied, then the clipboard clears (30 seconds by default, change it under Options) |
 | **Offline** | Zero network access — everything stays on your machine |
 | **Single executable** | One file — no installer, no Python required (`VaultPass.exe` on Windows, `VaultPass` binary on Linux) |
 | **Platform** | Windows 10/11 · Linux (X11 / XWayland) |
@@ -74,8 +79,10 @@ Pre-built binaries for Windows and Linux are available on the [**Releases page**
 
 1. Go to [https://github.com/Surrplexie/PW-vault/releases](https://github.com/Surrplexie/PW-vault/releases)
 2. Under the latest release, download **`VaultPass.exe`**
-3. Place `VaultPass.exe` in any folder — it is fully self-contained
-4. Double-click to run; no installation needed
+3. Place `VaultPass.exe` in a folder you keep. Downloads, Desktop, and Temp work, and the app says so once, because the vault file is stored next to the exe
+4. Double-click to run. The first open of a new build unpacks once. Later opens reuse that cache. No installer
+
+`!vault.vpm` and `vaultpass.settings.json` are created beside the exe. The settings file is preferences only (clipboard time, idle lock, blur, last vault path). It is not your vault. Move `VaultPass.exe` and `!vault.vpm` together if you put them somewhere else.
 
 > **SmartScreen warning:** Windows Defender or SmartScreen may flag an unsigned executable. This is expected for personal-use software. Right-click → **Properties** → **Unblock**, or click **More info → Run anyway** in SmartScreen if you trust the source.
 
@@ -151,7 +158,10 @@ python3 main.py
 ```
 cryptography>=42.0.0
 Pillow>=10.0.0
+uiautomation>=2.0.18; sys_platform == "win32"
 ```
+
+`uiautomation` is Windows-only. It lets autofill read the browser address bar. The vault itself runs without it.
 
 ---
 
@@ -187,7 +197,15 @@ Output: `dist/VaultPass`
 
 - On first launch, VaultPass will prompt you to **set a master password** and create a new vault.
 - On subsequent launches, you enter your master password to **unlock** the existing vault.
-- You can also **open a different vault file** from the File menu, or keep multiple `.vpm` files in different folders each opened by a separate copy of the executable.
+- The unlock screen shows the vault path and **Open folder**.
+- The same master password unlocks passwords and 2FA. There is no second passphrase.
+- You can also **open a different vault file** from the File menu. On close, VaultPass writes the vault beside the exe you opened. A newer vault found somewhere else is copied onto that file once, and the previous local file is kept as `.bak`.
+
+The window is a horizontal tab row, a list on the left, and the entry on the right. The mouse wheel and trackpad scroll the list, the detail pane, and dialogs. An empty tab says what it is for and has **Add** in that space. Help → About uses the same dark window as the rest of the app.
+
+**Options** holds Blur secrets (off by default), idle lock, and how long the clipboard keeps a copy. **File** holds import, export, settings, the password generator, and changing the master password.
+
+Click a value that is on screen to copy it. The status line says **Copied** until the clipboard timer clears it. The eye still hides a secret when Blur secrets is on, and clicking the dots does not copy it. Phone numbers are never blurred.
 
 > There is no password recovery. If you forget your master password, your vault data is unrecoverable. Keep your master password somewhere safe.
 
@@ -202,51 +220,72 @@ Each password entry contains the following fields:
 | Website Login Using | The site or service name |
 | Account Type | e.g. Personal, Work, Gaming |
 | Website Username | Your login username |
-| Website Password | Masked by default — click to reveal |
-| Website Email | Email used to register |
-| Website Phone Number | Linked phone number |
-| Acc Sec. — 2FA | TOTP app, SMS, or hardware key info |
-| Acc Sec. — Phrase/Seed | Recovery or seed phrase (sensitive) |
+| Website Password | Shown unless Blur secrets is on. A Copy button stays on this field |
+| Website Email | Email used to register. Shown on the list under the site name |
+| Website Phone Number | Linked phone number. Not treated as a secret |
+| Acc Sec. — 2FA | Notes or backup codes. One item per line |
+| Acc Sec. — Phrase/Seed | Recovery or seed phrase (sensitive). One item per line |
 | Acc Sec. — Linked Accounts | OAuth or SSO connections |
-| Acc Sec. — Extended Recovery | Backup codes, security questions |
-| Add. Data. — Slot A/B/C | Free-form extra fields |
+| Acc Sec. — Extended Recovery | Backup codes, security questions. One item per line |
+| Add. Data. — Slot A/B/C | Free-form extra fields. One item per line |
 
-Sensitive fields (password, phrase, recovery, etc.) are masked and clipboard-cleared automatically after 30 seconds.
+A new entry asks for the site, username, password, and email. Phone, recovery, extra slots, and custom fields are behind **More fields**, which opens on its own when an existing entry already uses them. An empty box stays empty on screen. Saving a blank field still stores `NULL`, so older entries stay compatible.
+
+Pasting several codes, seeds, or UUIDs keeps one item per line.
+
+---
+
+### 2FA Tab
+
+Time-based codes live in the vault with everything else.
+
+- The current code is on screen, with the seconds left under it
+- Click the code, or use Copy, to put it on the clipboard
+- Add an account by hand, or use **File → Import 2FA vault…** to read a custom2fa file (`accounts.c2fa` or `!2fa`)
+- Import tries the VaultPass master password first, then asks for the old 2FA password if that fails
+- The original 2FA file is left where it was
+- The list shows the account, with the issuer on the second line when the two names differ
+
+Webcam QR, a second backup passphrase, and the old 2FA app itself are not part of VaultPass.
 
 ---
 
 ### Cards Tab
 
-Stores payment card details:
+Stores payment card details. The form leads with the label, type, number, and expiry. CVV, PIN, bank, and notes are behind More fields.
 
 - Card name (e.g. "Chase Debit")
 - Card type: Debit / Credit / Prepaid / Gift / Other
-- Card number (displayed grouped and masked by default)
+- Card number, shown masked, with an eye and one Copy button
 - Expiry, CVV, PIN
 - Issuing bank
 - Notes
+
+The list shows the card name and the last four digits.
 
 ---
 
 ### Addresses Tab
 
-Stores physical addresses with labels (Home, Work, Billing, etc.):
+Stores physical addresses with labels (Home, Work, Billing, etc.). The form leads with the label, street, city, state, and ZIP. Apartment, country, and notes are behind More fields.
 
 - Street address lines 1 & 2
 - City, State/Province, Postal code, Country
 - Notes
 
+The detail shows the full address once, with one Copy button. Click any line to copy that line. The list shows the label, then the city and state.
+
 ---
 
 ### Login Via Tab
 
-Groups accounts that share a login provider (e.g. "Login with Google"). Useful for tracking which services use a single SSO identity.
+Groups accounts that share a login provider (e.g. "Login with Google"). The form asks for the provider, the email, and the sites. Notes are behind More fields. The list shows `via Apple` with the full email on the second line.
 
 ---
 
 ### Images Tab
 
-Stores images directly inside the encrypted vault (e.g. photos of IDs, insurance cards). Images are base64-encoded into the vault file. A warning is shown for images larger than 1 MB to keep vault size reasonable.
+Stores images directly inside the encrypted vault (e.g. photos of IDs, insurance cards). Images are base64-encoded into the vault file. A warning is shown for images larger than 1 MB to keep vault size reasonable. An empty Images tab explains that and offers Add. The add window stays short.
 
 ---
 
@@ -309,7 +348,8 @@ When you switch to a browser window with a recognized domain, a small floating o
 |---|---|
 | Default filename | `!vault.vpm` |
 | Default location | Same folder as `VaultPass.exe` / `VaultPass` binary (or `main.py` when running from source) |
-| Format | Binary: `VAULT1` header + 16-byte random salt + Fernet-encrypted JSON |
+| Settings | `vaultpass.settings.json` in that same folder. Preferences only, not secrets |
+| Format | Binary: `VAULT1` header + 16-byte random salt + Fernet-encrypted JSON (vault version 3, including the 2FA list) |
 | Extension | `.vpm` (VaultPass Module) |
 
 You can back up your vault by simply copying the `.vpm` file. The file is encrypted and safe to store on a USB drive, cloud folder, etc. — it cannot be read without your master password.
@@ -327,7 +367,8 @@ On each save, VaultPass keeps one automatic backup alongside the vault: `!vault.
 - **Salt:** Re-generated on every save — each saved file has a unique salt
 - **Atomic saves:** Each save writes to a temp file in the same folder, then replaces the vault in one step; the previous vault is copied to `<name>.bak` first
 - **No master password storage:** The password is never written to disk in any form; it only exists in memory for the duration of the session
-- **Clipboard:** Sensitive values are automatically purged from the clipboard 30 seconds after copying
+- **Clipboard:** Copies are purged after the time set under Options (30 seconds by default). Keep and Clear now sit in the status bar
+- **Blur:** Passwords, seeds, recovery codes, CVV, and PIN can start hidden. That option is off by default. Phone numbers stay visible either way
 - **No network:** VaultPass makes zero outbound network requests
 
 **Limitations to be aware of:**

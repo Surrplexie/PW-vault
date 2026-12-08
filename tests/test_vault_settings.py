@@ -13,6 +13,7 @@ from unittest.mock import patch
 from vault_settings import (
     VaultSettings,
     app_dir,
+    casual_place,
     load_settings,
     resolve_startup_vault,
     save_settings,
@@ -68,6 +69,19 @@ class VaultSettingsTests(unittest.TestCase):
             path.write_text("{not json", encoding="utf-8")
             loaded = load_settings(path)
             self.assertEqual(loaded, VaultSettings())
+
+    def test_casual_place_is_downloads_desktop_or_temp(self) -> None:
+        self.assertEqual(casual_place(Path(r"C:\Users\a\Downloads")), "Downloads")
+        self.assertEqual(casual_place(Path(r"C:\Users\a\Desktop")), "Desktop")
+        self.assertEqual(casual_place(Path(r"C:\Users\a\AppData\Local\Temp")), "Temp")
+        self.assertEqual(casual_place(Path("/tmp/vault")), "Temp")
+        self.assertIsNone(casual_place(Path(r"C:\Users\a\Documents\GitHub\PW-vault")))
+
+    def test_home_notice_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "vaultpass.settings.json"
+            save_settings(VaultSettings(home_notice_seen=True), path)
+            self.assertTrue(load_settings(path).home_notice_seen)
 
     def test_unknown_keys_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

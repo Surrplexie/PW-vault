@@ -51,7 +51,10 @@ class VaultSettings:
     hud_hide_secs: int = 20
     idle_lock_secs: int = 600
     autofill_enabled: bool = True
+    blur_secrets: bool = False
     last_vault_path: str = ""
+    totp_import_offered: bool = False
+    home_notice_seen: bool = False
 
     def clamp(self) -> "VaultSettings":
         self.clip_clear_secs = _clamp_int(
@@ -62,8 +65,28 @@ class VaultSettings:
         )
         self.idle_lock_secs = _nearest_idle(self.idle_lock_secs)
         self.autofill_enabled = bool(self.autofill_enabled)
+        self.blur_secrets = bool(self.blur_secrets)
         self.last_vault_path = str(self.last_vault_path or "")
+        self.totp_import_offered = bool(self.totp_import_offered)
+        self.home_notice_seen = bool(self.home_notice_seen)
         return self
+
+
+_CASUAL_PLACES = {
+    "downloads": "Downloads",
+    "desktop": "Desktop",
+    "temp": "Temp",
+    "tmp": "Temp",
+}
+
+
+def casual_place(folder: Path) -> str | None:
+    """Downloads, Desktop, or Temp when the exe lives in one of those folders."""
+    for part in reversed(folder.parts):
+        label = _CASUAL_PLACES.get(part.casefold())
+        if label:
+            return label
+    return None
 
 
 def app_dir() -> Path:
