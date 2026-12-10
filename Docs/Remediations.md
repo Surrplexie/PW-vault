@@ -180,3 +180,43 @@ The single file is `dist\VaultPass.exe`. Close a running VaultPass before replac
 
 ### Files touched
 `main.py`, `vault_format.py`, `vault_settings.py`, `vault_totp.py`, `packaging/VaultPassLauncher.cs`, `packaging/pack_single_exe.py`, `tests/test_forms.py`, `tests/test_vault_format.py`, `tests/test_vault_settings.py`, `tests/test_vault_totp.py`, `README.md`, `Docs/Remediations.md`
+
+
+## REM-10
+
+**Password click, Renew, and 2FA from the password entry** (2026-12-10)
+
+### Problem
+- The password row kept its own Copy button after every other field had moved to click-to-copy.
+- With Blur secrets on, the dots were not a control. You had to use the eye, then Copy.
+- Changing a password meant opening Edit, the generator, and Save as separate steps.
+- A password entry that said 2FA `yes` could not produce the current code. You had to leave the entry, open the 2FA tab, and read the code there.
+
+### Changes
+- **`main.py`**
+  - The password row has no Copy button. Clicking the dots shows the password. Clicking a password that is already on screen copies it. The eye still hides and shows it. The same click rule applies to other secrets on the entry, the card CVV, and the PIN.
+  - Options → Renew asks once. On yes, the open password entry gets a new 25-character password (upper, lower, digits, and symbols), the vault is saved, and that password is copied. Renew does nothing until a password entry is open.
+  - When **2FA (Two-Factor)** is exactly `yes` and a 2FA account name matches the entry (same name, or the site host such as `cloudflare.com` and an account named `cloudflare`), clicking `yes` copies the current code. The Passwords tab stays put, and the code is not drawn on that row.
+- **`tests/test_forms.py`** — the 25-character password, the name match, dots that reveal, a shown password that copies, and a `yes` row that runs the code action.
+- **`README.md`** — the copy, Renew, and 2FA notes match the window.
+
+### Behaviour after change
+| Action | Result |
+|---|---|
+| Blur secrets on, click the password dots | The password is shown. A second click copies it |
+| Blur secrets off, click the password | The password is copied. There is no Copy button on that row |
+| Options → Renew, then confirm, with an entry open | That entry's password is a new 25-character string, the vault is saved, and the password is on the clipboard |
+| Options → Renew with no password entry open | A short note says to open one. Nothing is saved |
+| Password field says `yes`, and the 2FA account has the same name | Click `yes`. The current code is copied. The tab does not change and the code is not shown there |
+| Password field says `yes`, and no 2FA account matches | Click copies the word `yes`, the same as any other shown value |
+
+### Build / run notes
+```bat
+python -m unittest discover -s tests -v
+python -m PyInstaller --noconfirm --distpath build\onedir --workpath build\pyi VaultPass.spec
+python packaging\pack_single_exe.py
+```
+The single file is `dist\VaultPass.exe`. A copy is left in the user Downloads folder. Close a running VaultPass before replacing the copy you launch. The first open of a new exe unpacks once.
+
+### Files touched
+`main.py`, `tests/test_forms.py`, `README.md`, `Docs/Remediations.md`

@@ -184,6 +184,96 @@ import re as _re_module
 re = _re_module   # keep short alias
 
 
+def _field_says_yes(val: str) -> bool:
+    """The 2FA note is exactly yes, so the row can copy a matching code."""
+    return (val or "").strip().lower() == "yes"
+
+
+def _norm_name(value: str) -> str:
+    text = (value or "").strip().lower()
+    text = re.sub(r"^https?://", "", text)
+    text = text.split("/")[0].split("?")[0]
+    if text.startswith("www."):
+        text = text[4:]
+    return text.rstrip(".")
+
+
+def matching_totp(entry_name: str, accounts: list[TotpAccount]) -> TotpAccount | None:
+    """2FA account whose name is the open password entry.
+
+    An exact issuer, label, or display name wins. A site host such as
+    cloudflare.com also matches an account named cloudflare.
+    """
+    entry = _norm_name(entry_name)
+    if not entry:
+        return None
+    stem = entry.split(".")[0]
+    exact: list[TotpAccount] = []
+    loose: list[TotpAccount] = []
+    for account in accounts:
+        names = [
+            name for name in (
+                _norm_name(account.issuer),
+                _norm_name(account.label),
+                _norm_name(account.display_name()),
+            ) if name
+        ]
+        if entry in names:
+            exact.append(account)
+            continue
+        if len(stem) < 3:
+            continue
+        if stem in names or any(name.split(".")[0] == stem for name in names):
+            loose.append(account)
+    if exact:
+        return exact[0]
+    return loose[0] if loose else None
+
+
+def random_password(length: int = 25) -> str:
+    """25-character password using the generator's four character pools."""
+    import secrets
+    import string
+
+    if length < 4:
+        raise ValueError("Password length must be at least 4")
+    pools = (
+        string.ascii_uppercase,
+        string.ascii_lowercase,
+        string.digits,
+        string.punctuation,
+    )
+    chars = [secrets.choice(pool) for pool in pools]
+    alphabet = "".join(pools)
+    chars.extend(secrets.choice(alphabet) for _ in range(length - len(pools)))
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
+def replace_site_password(ent: SiteEntry, password: str) -> SiteEntry:
+    """Put password on the Website Password line, adding that line if needed."""
+    lines: list[tuple[str, str]] = []
+    found = False
+    for key, val in ent.lines:
+        if key == "Website Password" and not found:
+            lines.append((key, password))
+            found = True
+        else:
+            lines.append((key, val))
+    if found:
+        return SiteEntry(domain=ent.domain, lines=lines)
+    with_pw: list[tuple[str, str]] = []
+    inserted = False
+    for key, val in lines:
+        with_pw.append((key, val))
+        if key == "Website Username" and not inserted:
+            with_pw.append(("Website Password", password))
+            inserted = True
+    if not inserted:
+        with_pw.append(("Website Password", password))
+    return SiteEntry(domain=ent.domain, lines=with_pw)
+
+
 # ── theme ─────────────────────────────────────────────────────────────────────
 
 def apply_theme(root: tk.Tk) -> None:
@@ -289,10 +379,15 @@ def _copy_btn(parent: tk.Widget, val: str, copy_fn) -> tk.Button:
 
 
 def _field_row(parent: tk.Widget, key: str, val: str, copy_fn,
-               show_copy: bool = False, secret: bool = False,
+               secret: bool = False,
                shows_dict: dict | None = None,
-               start_hidden: bool = False) -> None:
-    """Render one key/value row in the detail panel."""
+               start_hidden: bool = False,
+               on_click=None) -> None:
+    """Render one key/value row in the detail panel.
+
+    Clicking hidden dots shows the secret. Clicking a value that is already
+    on screen copies it, or runs on_click when that row has its own action.
+    """
     row = tk.Frame(parent, bg=PANEL)
     row.pack(fill="x", pady=2)
     tk.Label(row, text=key, bg=PANEL, fg=MUTED,
@@ -314,42 +409,58 @@ def _field_row(parent: tk.Widget, key: str, val: str, copy_fn,
     def _revealed() -> bool:
         return (not secret) or (shows_dict or {}).get(key, not start_hidden)
 
-    def _arm_cursor() -> None:
-        lbl.configure(cursor="hand2" if copyable and _revealed() else "")
+    def _hidden_text() -> str:
+        return "\n".join("••••••••" for _ in range(nlines)) if nlines > 1 else "••••••••"
 
-    if copyable:
-        def _click_copy(_e: tk.Event | None = None) -> None:
-            if not _revealed():
-                return
+    def _interactive() -> bool:
+        if secret and shows_dict is not None:
+            return True
+        if on_click is not None and _revealed():
+            return True
+        return copyable and _revealed()
+
+    def _arm_cursor() -> None:
+        lbl.configure(cursor="hand2" if _interactive() else "")
+
+    def _paint(shown: bool) -> None:
+        if shows_dict is not None:
+            shows_dict[key] = shown
+        lbl.config(text=val if shown else _hidden_text(), justify="left")
+        _arm_cursor()
+
+    def _click(_e: tk.Event | None = None) -> None:
+        if secret and shows_dict is not None and not _revealed():
+            _paint(True)
+            return
+        if not _revealed():
+            return
+        if on_click is not None:
+            on_click()
+            return
+        if copyable:
             copy_fn(val)
 
-        def _hover_on(_e: tk.Event) -> None:
-            if _revealed():
-                lbl.configure(fg=ACCENT)
+    def _hover_on(_e: tk.Event) -> None:
+        if _interactive():
+            lbl.configure(fg=ACCENT)
 
-        def _hover_off(_e: tk.Event) -> None:
-            lbl.configure(fg=FG)
+    def _hover_off(_e: tk.Event) -> None:
+        lbl.configure(fg=FG)
 
-        lbl.bind("<Button-1>", _click_copy)
+    if secret or copyable or on_click is not None:
+        lbl.bind("<Button-1>", _click)
         lbl.bind("<Enter>", _hover_on)
         lbl.bind("<Leave>", _hover_off)
     _arm_cursor()
     if secret and shows_dict is not None:
-        def _toggle(k=key, lb=lbl, v=val, n=nlines) -> None:
-            shows_dict[k] = not shows_dict.get(k, False)
-            if shows_dict[k]:
-                lb.config(text=v, justify="left")
-            else:
-                hidden = "\n".join("••••••••" for _ in range(n)) if n > 1 else "••••••••"
-                lb.config(text=hidden)
-            _arm_cursor()
+        def _toggle() -> None:
+            _paint(not _revealed())
+
         tk.Button(row, text="👁", bg=PANEL, fg=MUTED,
                   relief="flat", font=("Segoe UI", 9),
                   activebackground=BORDER, activeforeground=FG,
                   cursor="hand2", bd=0, padx=4,
                   command=_toggle).pack(side="right", padx=(0, 2), anchor="n")
-    if show_copy and copyable:
-        _copy_btn(row, val, copy_fn).pack(side="right", anchor="n")
 
 
 # ── dialogs ───────────────────────────────────────────────────────────────────
@@ -1764,6 +1875,8 @@ class VaultApp(tk.Tk):
         self._clip_menu_var = tk.IntVar(value=self._settings.clip_clear_secs)
         opt = tk.Menu(bar, bg=PANEL, fg=FG, activebackground=ACCENT,
                       activeforeground="white", tearoff=0)
+        opt.add_command(label="Renew", command=self._renew_password)
+        opt.add_separator()
         opt.add_checkbutton(
             label="Blur secrets",
             variable=self._blur_var,
@@ -2445,11 +2558,20 @@ class VaultApp(tk.Tk):
                 last_section = sec
             if _is_multiline(key):
                 val = normalize_code_lines(val) or val
+            click = None
+            if disp == "2FA (Two-Factor)" and _field_says_yes(val):
+                account = matching_totp(ent.domain, self._totp)
+                if account is not None:
+                    def click(_account=account) -> None:
+                        try:
+                            self._copy(current_code(_account))
+                        except ValueError as ex:
+                            self._set_status(str(ex))
             _field_row(pad, disp, val, self._copy,
-                       show_copy=disp == "Website Password",
                        secret=_is_sensitive(key),
                        shows_dict=self._shows,
-                       start_hidden=self._settings.blur_secrets)
+                       start_hidden=self._settings.blur_secrets,
+                       on_click=click)
 
     def _cancel_totp_tick(self) -> None:
         job = getattr(self, "_totp_job", None)
@@ -2546,7 +2668,7 @@ class VaultApp(tk.Tk):
             rows.append(("Period", f"{account.period_seconds}s"))
             rows.append(("Digits", str(account.digits)))
         for label, val in rows:
-            _field_row(pad, label, val, self._copy, show_copy=False)
+            _field_row(pad, label, val, self._copy)
 
     def _detail_card(self, pad: tk.Frame, c: CardEntry) -> None:
         badge_colors = {"Debit": "#4a90e2", "Credit": "#e24a4a",
@@ -2584,7 +2706,7 @@ class VaultApp(tk.Tk):
         ]:
             if val:
                 _field_row(pad, label, val, self._copy,
-                           show_copy=False, secret=secret,
+                           secret=secret,
                            shows_dict=self._shows,
                            start_hidden=self._settings.blur_secrets)
 
@@ -2611,14 +2733,14 @@ class VaultApp(tk.Tk):
             ("Notes",   a.notes),
         ]:
             if val:
-                _field_row(pad, label, val, self._copy, show_copy=False)
+                _field_row(pad, label, val, self._copy)
 
     def _detail_login(self, pad: tk.Frame, g: LoginGroup) -> None:
         self._top_bar(pad, f"Login via {g.via}")
         if g.email:
-            _field_row(pad, "Account email", g.email, self._copy, show_copy=False)
+            _field_row(pad, "Account email", g.email, self._copy)
         if g.notes:
-            _field_row(pad, "Notes", g.notes, self._copy, show_copy=False)
+            _field_row(pad, "Notes", g.notes, self._copy)
         tk.Label(pad, text=f"Sites using this login  ({len(g.sites)})",
                  bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(
             anchor="w", pady=(12, 4))
@@ -2676,7 +2798,7 @@ class VaultApp(tk.Tk):
         tk.Label(row, text=f"  {img.size_kb()} KB  •  {img.mime}",
                  bg=PANEL, fg=MUTED, font=("Segoe UI", 8)).pack(side="left")
         if img.notes:
-            _field_row(pad, "Notes", img.notes, self._copy, show_copy=False)
+            _field_row(pad, "Notes", img.notes, self._copy)
 
     def _sync_detail_scroll(self, _e: tk.Event | None = None) -> None:
         canvas = self._detail_canvas
@@ -3313,6 +3435,8 @@ class VaultApp(tk.Tk):
             f"Clipboard clears after {clip}s. Idle lock: {idle}.",
             "Ctrl+N add      Ctrl+F search      Ctrl+S save",
             "Ctrl+C copy     Ctrl+D duplicate   Ctrl+L lock",
+            "Click hidden dots to show a password. Click it again to copy.",
+            "Options → Renew replaces the open password and saves it.",
             "Right-click a row to copy, edit, duplicate, or delete.",
         ]
         for line in lines:
@@ -3332,6 +3456,29 @@ class VaultApp(tk.Tk):
         self._blur_var.set(bool(self._settings.blur_secrets))
         self._idle_menu_var.set(int(self._settings.idle_lock_secs))
         self._clip_menu_var.set(int(self._settings.clip_clear_secs))
+
+    def _renew_password(self) -> None:
+        """Replace the open entry's password with a new 25-character one."""
+        if not self._master_pw:
+            messagebox.showinfo("Renew", "Unlock the vault first.", parent=self)
+            return
+        if self._active_tab != "passwords" or self._sel_idx < 0:
+            messagebox.showinfo("Renew", "Open a password entry first.", parent=self)
+            return
+        ent = self._passwords[self._sel_idx]
+        if not messagebox.askyesno(
+            "Renew",
+            f"Replace the password for {ent.domain} with a new 25-character password?\n\n"
+            "The entry is saved, and the new password is copied.",
+            parent=self,
+        ):
+            return
+        new_pw = random_password(25)
+        self._passwords[self._sel_idx] = replace_site_password(ent, new_pw)
+        self._autosave_silent()
+        self._load_detail(self._sel_idx)
+        self._copy(new_pw)
+        self._set_status("Password renewed and saved. Copied.")
 
     def _on_blur_toggle(self) -> None:
         self._settings.blur_secrets = bool(self._blur_var.get())

@@ -40,7 +40,7 @@
 | **2FA** | TOTP codes in the same vault. Import a custom2fa file once from the File menu |
 | **Forms** | Common fields first. Phone, recovery, CVV, and notes sit behind More fields |
 | **Lists** | Each row is a name plus a second line: email, card last four, 2FA issuer, or city |
-| **Copy** | Click a shown value. One Copy button stays on the password, the 2FA code, the card number, and the full address |
+| **Copy** | Click a shown value. Click hidden password dots to show it, then click the password to copy it. A Copy button stays on the 2FA code, the card number, and the full address |
 | **Autofill** | Browser-aware overlay HUD — pastes directly into the focused field without stealing focus |
 | **Browser detection** | Chrome, Edge, Brave, Opera GX, Firefox, Waterfox, Librewolf (Win32 on Windows; xdotool on Linux) |
 | **Search** | Advanced query syntax with field filters, AND/OR/NOT, wildcards |
@@ -203,9 +203,11 @@ Output: `dist/VaultPass`
 
 The window is a horizontal tab row, a list on the left, and the entry on the right. The mouse wheel and trackpad scroll the list, the detail pane, and dialogs. An empty tab says what it is for and has **Add** in that space. Help → About uses the same dark window as the rest of the app.
 
-**Options** holds Blur secrets (off by default), idle lock, and how long the clipboard keeps a copy. **File** holds import, export, settings, the password generator, and changing the master password.
+**Options** holds Renew, Blur secrets (off by default), idle lock, and how long the clipboard keeps a copy. **File** holds import, export, settings, the password generator, and changing the master password.
 
-Click a value that is on screen to copy it. The status line says **Copied** until the clipboard timer clears it. The eye still hides a secret when Blur secrets is on, and clicking the dots does not copy it. Phone numbers are never blurred.
+Click a value that is on screen to copy it. The status line says **Copied** until the clipboard timer clears it. With Blur secrets on, the password is dots: click the dots to show it, then click the password to copy it. With Blur secrets off, the password is already on screen and that click copies it. There is no Copy button on the password row. The eye still hides or shows a secret. Phone numbers are never blurred.
+
+**Options → Renew** asks once, then replaces the open password entry with a new 25-character password, saves the vault, and copies that password. It does nothing until a password entry is open.
 
 > There is no password recovery. If you forget your master password, your vault data is unrecoverable. Keep your master password somewhere safe.
 
@@ -220,10 +222,10 @@ Each password entry contains the following fields:
 | Website Login Using | The site or service name |
 | Account Type | e.g. Personal, Work, Gaming |
 | Website Username | Your login username |
-| Website Password | Shown unless Blur secrets is on. A Copy button stays on this field |
+| Website Password | Shown unless Blur secrets is on. Click the dots to show it, or click the shown password to copy it |
 | Website Email | Email used to register. Shown on the list under the site name |
 | Website Phone Number | Linked phone number. Not treated as a secret |
-| Acc Sec. — 2FA | Notes or backup codes. One item per line |
+| Acc Sec. — 2FA | `yes` when this account uses 2FA. If a 2FA account has the same name, click **yes** to copy the current code. The code stays off this tab |
 | Acc Sec. — Phrase/Seed | Recovery or seed phrase (sensitive). One item per line |
 | Acc Sec. — Linked Accounts | OAuth or SSO connections |
 | Acc Sec. — Extended Recovery | Backup codes, security questions. One item per line |
@@ -241,6 +243,7 @@ Time-based codes live in the vault with everything else.
 
 - The current code is on screen, with the seconds left under it
 - Click the code, or use Copy, to put it on the clipboard
+- On a password entry, **2FA (Two-Factor)** set to `yes` copies that same code when the 2FA account name matches the entry. The Passwords tab does not switch, and it does not show the code
 - Add an account by hand, or use **File → Import 2FA vault…** to read a custom2fa file (`accounts.c2fa` or `!2fa`)
 - Import tries the VaultPass master password first, then asks for the old 2FA password if that fails
 - The original 2FA file is left where it was
